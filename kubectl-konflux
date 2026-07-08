@@ -29,6 +29,7 @@ SUBCOMMANDS
     PIPELINERUN - name of a specific pipelinerun to rerun
     -a, --all-failed-components APP - rerun all failed components of a given APP.
     -f, --force - when used with -a, retrigger all components, not just failed ones
+    --dry-run - show which components would be rerun without actually triggering
 GLOBAL FLAGS
   -v, --verbose - show more logs in output
   -c, --context - specify kubectl context name
@@ -67,6 +68,7 @@ HYPERLINKS=true
 OPERATION=
 RERUN_ALL_FAILED=false
 RERUN_FORCE=false
+RERUN_DRY_RUN=false
 RERUN_ARG=
 LOGS_URL=false
 SHOW_ALL=false
@@ -147,6 +149,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     -f | --force)
       RERUN_FORCE=true
+      shift
+      ;;
+    --dry-run)
+      RERUN_DRY_RUN=true
       shift
       ;;
     --url)
@@ -799,9 +805,11 @@ done
 wait
 
 components_json=$(find "$tmp_dir" -name '*.json' -not -empty -exec cat {} + | jq -s '[.[] | select(. != null)]')
+no_build_components=""
 for component in $components; do
   if [ ! -s "${tmp_dir}/${component}.json" ] || [ "$(cat "${tmp_dir}/${component}.json")" = "null" ]; then
     log "warning: no pipeline found for component $component"
+    no_build_components="${no_build_components} ${component}"
   fi
 done
 rm -rf "$tmp_dir"
@@ -810,6 +818,14 @@ end_time=$(date '+%s')
 duration=$((end_time - start_time))
 matched_count=$(echo "$components_json" | jq 'length')
 log "$RESULTS_BACKEND query complete: $matched_count/$num_components components in ${duration}s"
+
+# Inject placeholder entries for components with no build history
+if [ -n "$no_build_components" ]; then
+  no_build_json=$(for c in $no_build_components; do
+    printf '{"metadata":{"name":"%s","labels":{"appstudio.openshift.io/component":"%s"},"annotations":{}},"status":{"conditions":[{"reason":"NoBuildFound"}]}}\n' "$c" "$c"
+  done | jq -s '.')
+  components_json=$(echo "$components_json" "$no_build_json" | jq -s 'add')
+fi
 
 # Compare each component's backend result with on-cluster pipelineruns and use the newer one
 log "comparing with on-cluster pipelineruns..."
@@ -825,7 +841,7 @@ merge_jq='
   [.[] |
     .metadata.labels["appstudio.openshift.io/component"] as $comp |
     ($cluster_map[$comp] // null) as $cluster_pr |
-    if $cluster_pr != null and ($cluster_pr.metadata.creationTimestamp >= .metadata.creationTimestamp)
+    if $cluster_pr != null and (.metadata.creationTimestamp == null or ($cluster_pr.metadata.creationTimestamp >= .metadata.creationTimestamp))
     then $cluster_pr
     else .
     end
@@ -838,7 +854,7 @@ cluster_newer_count=$(echo "$components_json" | jq --slurpfile cluster <(echo "$
     | from_entries) as $cluster_map |
   [.[] | .metadata.labels["appstudio.openshift.io/component"] as $comp |
     ($cluster_map[$comp] // null) as $cluster_pr |
-    select($cluster_pr != null and ($cluster_pr.metadata.creationTimestamp >= .metadata.creationTimestamp))
+    select($cluster_pr != null and (.metadata.creationTimestamp == null or ($cluster_pr.metadata.creationTimestamp >= .metadata.creationTimestamp)))
   ] | length
 ')
 log "on-cluster comparison complete: $cluster_newer_count/$num_components had newer on-cluster runs ($(( $(date '+%s') - step_start ))s)"
@@ -849,21 +865,28 @@ log "on-cluster comparison complete: $cluster_newer_count/$num_components had ne
 if [ "$OPERATION" = "rerun" ] && [ "$RERUN_ALL_FAILED" = "true" ]; then
   if [ "$RERUN_FORCE" = "true" ]; then
     log "force retriggering all components..."
-    rerun_components=$(echo "$components_json" | jq -r '.[] | .metadata.labels["appstudio.openshift.io/component"]')
+    rerun_components="$components"
   else
     log "identifying failed components..."
     jq_query='
       .[] | select(
         .status.conditions[0] |
-          .reason == "Failed" or .reason == "PipelineRunTimeout" or .reason == "CouldntGetTask"
+          .reason == "Failed" or .reason == "PipelineRunTimeout" or .reason == "CouldntGetTask" or .reason == "NoBuildFound"
         ) | .metadata.labels["appstudio.openshift.io/component"]
     '
     rerun_components=$(echo "$components_json" | jq -r "$jq_query")
   fi
-  log "triggering reruns..."
-  for component in $rerun_components; do
-    rerun_component "$component"
-  done
+  if [ "$RERUN_DRY_RUN" = "true" ]; then
+    log "dry run: would retrigger the following components:"
+    for component in $rerun_components; do
+      echo "  $component"
+    done
+  else
+    log "triggering reruns..."
+    for component in $rerun_components; do
+      rerun_component "$component"
+    done
+  fi
 fi
 
 #
@@ -928,6 +951,7 @@ if [ "$OPERATION" = "app-status" ]; then
         if (status ~ /^(Completed|Succeeded)$/) sc_color = "\033[92m"
         else if (status ~ /^(PipelineRunTimeout|Failed)$/) sc_color = "\033[91m"
         else if (status ~ /^(Running|ResolvingTaskRef)$/) sc_color = "\033[94m"
+        else if (status ~ /^NoBuildFound$/) sc_color = "\033[93m"
 
         printf "\033[38;5;75m\033]8;;%s\033\\%s\033]8;;\033\\\033[38;5;110m\033]8;;%s\033\\%s\033]8;;\033\\\033[0m%s%s\033]8;;%s\033\\%s\033]8;;\033\\\033[0m\n", comp_url, component_part, url, suffix, pipeline_pad, sc_color, url, status
       } else if (hyperlinks == "true") {
@@ -938,7 +962,8 @@ if [ "$OPERATION" = "app-status" ]; then
     }' \
     | sed -E 's/(Completed|Succeeded)$/\x1B[92m\1\x1B[0m/' \
     | sed -E 's/(PipelineRunTimeout|Failed)$/\x1B[91m\1\x1B[0m/' \
-    | sed -E 's/(Running|ResolvingTaskRef)$/\x1B[94m\1\x1B[0m/'
+    | sed -E 's/(Running|ResolvingTaskRef)$/\x1B[94m\1\x1B[0m/' \
+    | sed -E 's/NoBuildFound$/\x1B[93m&\x1B[0m/'
 
   if [ "$WATCH" = true ]; then exec "$0" "$ORIGINAL_ARGS"; fi
 

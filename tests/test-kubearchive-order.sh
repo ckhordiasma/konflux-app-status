@@ -16,7 +16,7 @@ APP="rhoai-v3-5-ea-1"
 ka_since=$(date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ')
 
 is_pipeline="(data_type == 'tekton.dev/v1beta1.PipelineRun' || data_type == 'tekton.dev/v1.PipelineRun')"
-not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request'"
+not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request' && data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='Merge_Request'"
 is_build="data.metadata.labels['pipelines.appstudio.openshift.io/type']=='build'"
 is_app="data.metadata.labels['appstudio.openshift.io/application']=='$APP'"
 
@@ -33,7 +33,7 @@ printf "%-60s %-26s %-26s %s\n" "---------" "---------" "--------------" "------
 
 mismatches=0
 for component in $test_components; do
-  LABEL="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request),appstudio.openshift.io/component=${component}"
+  LABEL="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),appstudio.openshift.io/component=${component}"
   ENCODED=$(printf '%s' "$LABEL" | jq -sRr @uri)
 
   # kubearchive limit=1

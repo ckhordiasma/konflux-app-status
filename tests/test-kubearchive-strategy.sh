@@ -43,7 +43,7 @@ if [ "$STRATEGY" = "single-component" ]; then
   component=$(echo "$components" | head -1)
   LIMIT="${2:-100}"
   echo "Testing single component: $component (limit=$LIMIT)"
-  label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request),appstudio.openshift.io/component=${component}"
+  label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),appstudio.openshift.io/component=${component}"
   start=$(date '+%s')
   result=$(get_kubearchive_results "$label_selector" "$LIMIT" "" "$ka_since")
   end=$(date '+%s')
@@ -53,7 +53,7 @@ if [ "$STRATEGY" = "single-component" ]; then
 elif [ "$STRATEGY" = "single-app" ]; then
   LIMIT="${2:-500}"
   echo "Testing app-level query (limit=$LIMIT)"
-  label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request)"
+  label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request)"
   start=$(date '+%s')
   result=$(get_kubearchive_results "$label_selector" "$LIMIT" "" "$ka_since")
   end=$(date '+%s')
@@ -70,7 +70,7 @@ elif [ "$STRATEGY" = "parallel-limit" ]; then
   batch_count=0
   for component in $components; do
     (
-      label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request),appstudio.openshift.io/component=${component}"
+      label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),appstudio.openshift.io/component=${component}"
       get_kubearchive_results "$label_selector" "$LIMIT" "" "$ka_since" | jq '[.items[] | select(.metadata.creationTimestamp != null)] | sort_by(.metadata.creationTimestamp) | last // empty' > "${tmp_dir}/${component}.json"
     ) &
     batch_count=$((batch_count + 1))

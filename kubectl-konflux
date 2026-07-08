@@ -297,7 +297,7 @@ function rerun_component {
 if [ "$RESULTS_BACKEND" = "tekton-results" ]; then
   # CEL filter expressions for tekton results
   is_pipeline="(data_type == 'tekton.dev/v1beta1.PipelineRun' || data_type == 'tekton.dev/v1.PipelineRun')"
-  not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request'"
+  not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request' && data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='Merge_Request'"
   is_build="data.metadata.labels['pipelines.appstudio.openshift.io/type']=='build'"
   is_app="data.metadata.labels['appstudio.openshift.io/application']=='$APP'"
 fi
@@ -416,13 +416,13 @@ if [ "$OPERATION" = "logs" ]; then
     component_app=$($KUBECTL_CMD get component.appstudio.redhat.com "$LOGS_ARG" -o jsonpath='{.spec.application}')
 
     # Try on-cluster first
-    cluster_labels="appstudio.openshift.io/application=${component_app},appstudio.openshift.io/component=${LOGS_ARG},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type!=pull_request"
+    cluster_labels="appstudio.openshift.io/application=${component_app},appstudio.openshift.io/component=${LOGS_ARG},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request)"
     LOGS_PR_NAME=$($KUBECTL_CMD get pipelinerun -l "$cluster_labels" --sort-by .metadata.creationTimestamp --ignore-not-found --no-headers | tail -n 1 | awk '{print $1}')
 
     if [ -z "$LOGS_PR_NAME" ]; then
       log "no on-cluster pipelinerun found, querying backend..."
       if [ "$RESULTS_BACKEND" = "kubearchive" ]; then
-        label_selector="appstudio.openshift.io/application=${component_app},appstudio.openshift.io/component=${LOGS_ARG},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request)"
+        label_selector="appstudio.openshift.io/application=${component_app},appstudio.openshift.io/component=${LOGS_ARG},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request)"
         ka_since=$(date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
         LOGS_PR_JSON=$(get_kubearchive_results "$label_selector" 100 "" "$ka_since" | jq '[.items[] | select(.metadata.creationTimestamp != null)] | sort_by(.metadata.creationTimestamp) | last // empty')
         LOGS_PR_NAME=$(echo "$LOGS_PR_JSON" | jq -r '.metadata.name // empty')
@@ -767,7 +767,7 @@ if [ "$RESULTS_BACKEND" = "kubearchive" ]; then
   ka_since=$(date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
   function get_latest_for_component {
     local component="$1"
-    local label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request),appstudio.openshift.io/component=${component}"
+    local label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),appstudio.openshift.io/component=${component}"
     get_kubearchive_results "$label_selector" 1 "" "$ka_since" | jq '.items[0] // empty'
   }
 else
@@ -814,7 +814,7 @@ log "$RESULTS_BACKEND query complete: $matched_count/$num_components components 
 # Compare each component's backend result with on-cluster pipelineruns and use the newer one
 log "comparing with on-cluster pipelineruns..."
 step_start=$(date '+%s')
-cluster_labels="appstudio.openshift.io/application=${APP},pipelinesascode.tekton.dev/event-type!=pull_request,pipelines.appstudio.openshift.io/type=build"
+cluster_labels="appstudio.openshift.io/application=${APP},pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),pipelines.appstudio.openshift.io/type=build"
 all_cluster_prs=$($KUBECTL_CMD get pipelinerun -l "$cluster_labels" -o json --ignore-not-found)
 log "fetched on-cluster pipelineruns ($(( $(date '+%s') - step_start ))s)"
 # shellcheck disable=SC2016

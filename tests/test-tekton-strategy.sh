@@ -14,7 +14,7 @@ function get_token() {
 
 APP="rhoai-v3-5-ea-1"
 is_pipeline="(data_type == 'tekton.dev/v1beta1.PipelineRun' || data_type == 'tekton.dev/v1.PipelineRun')"
-not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request'"
+not_pull="data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='pull_request' && data.metadata.labels['pipelinesascode.tekton.dev/event-type']!='Merge_Request'"
 is_build="data.metadata.labels['pipelines.appstudio.openshift.io/type']=='build'"
 is_app="data.metadata.labels['appstudio.openshift.io/application']=='$APP'"
 

@@ -3,7 +3,7 @@ kind: Plugin
 metadata:
   name: konflux
 spec:
-  version: v0.2.0
+  version: v0.3.0
   homepage: https://github.com/ckhordiasma/konflux-app-status
   shortDescription: CLI for Konflux pipeline status, logs, and reruns
   description: |
@@ -25,8 +25,8 @@ spec:
       - key: os
         operator: In
         values: [darwin, linux]
-    uri: https://github.com/ckhordiasma/konflux-app-status/releases/download/v0.2.0/konflux-v0.2.0.tar.gz
-    sha256: 49cd461770000b1a291f1def3f32b557d6d43b05f12390d260b189ad8d80227f
+    uri: https://github.com/ckhordiasma/konflux-app-status/releases/download/v0.3.0/konflux-v0.3.0.tar.gz
+    sha256: 481b452a5e543db0ed401e2252ea4c6f15f267f702b8f0676c02bd00c2d41107
     files:
     - from: kubectl-konflux
       to: .

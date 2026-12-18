@@ -308,15 +308,40 @@ if [ "$RESULTS_BACKEND" = "tekton-results" ]; then
   is_app="data.metadata.labels['appstudio.openshift.io/application']=='$APP'"
 fi
 
-function get_results {
-  curl -s -k --get \
+# Keep HTTP error pages out of jq and never include response bodies or tokens
+# in diagnostics (either may contain sensitive information).
+function get_results_json {
+  local response status body
+  if ! response=$(curl -sS -k --write-out $'\n%{http_code}' "$@"); then
+    echo "Error: $RESULTS_BACKEND request failed (transport error)." >&2
+    return 1
+  fi
+  status=${response##*$'\n'}
+  body=${response%$'\n'*}
+  case "$status" in
+    2[0-9][0-9]) ;;
+    *)
+      echo "Error: $RESULTS_BACKEND returned HTTP $status. Check cluster login, permissions, and Results API availability." >&2
+      return 1
+      ;;
+  esac
+  if ! printf '%s' "$body" | jq -e -s 'length == 1 and (.[0] | type == "object")' > /dev/null 2>&1; then
+    echo "Error: $RESULTS_BACKEND returned an invalid JSON response (HTTP $status)." >&2
+    return 1
+  fi
+  printf '%s\n' "$body"
+}
+
+get_results() (
+  set -o pipefail
+  get_results_json --get \
     -H "Authorization: Bearer $(get_token)" \
     -H "Accept: application/json" \
      --data-urlencode "filter=$2" \
      --data-urlencode "page_size=$1" \
      --data-urlencode "order_by=create_time desc" \
   "$API/parents/$NAMESPACE/results/-/records" | jq -r '.records[]? | .data.value' | base64 -d | jq -s -r
-}
+)
 
 function get_results_debug {
   echo "running curl against $API/parents/$NAMESPACE/results/-/records"
@@ -343,7 +368,7 @@ function get_kubearchive_results {
   if [ -n "$created_after" ]; then
     query="${query}&creationTimestampAfter=$created_after"
   fi
-  curl -s -k \
+  get_results_json \
     -H "Authorization: Bearer $(get_token)" \
     "$url?$query"
 }
@@ -771,19 +796,21 @@ components_json='[]'
 if [ "$RESULTS_BACKEND" = "kubearchive" ]; then
   batch_size="${KUBEARCHIVE_BATCH_SIZE:-0}"
   ka_since=$(date -u -d '90 days ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v-90d '+%Y-%m-%dT%H:%M:%SZ')
-  function get_latest_for_component {
+  get_latest_for_component() (
+    set -o pipefail
     local component="$1"
     local label_selector="appstudio.openshift.io/application=${APP},pipelines.appstudio.openshift.io/type=build,pipelinesascode.tekton.dev/event-type notin (pull_request,Merge_Request),appstudio.openshift.io/component=${component}"
     get_kubearchive_results "$label_selector" 1 "" "$ka_since" | jq '.items[0] // empty'
-  }
+  )
 else
   app_params="$is_pipeline && $not_pull && $is_app && $is_build"
   batch_size="${TEKTON_RESULTS_BATCH_SIZE:-20}"
-  function get_latest_for_component {
+  get_latest_for_component() (
+    set -o pipefail
     local component="$1"
     local is_component="data.metadata.labels['appstudio.openshift.io/component']=='$component'"
     get_results 5 "$app_params && $is_component" | jq 'first // empty'
-  }
+  )
 fi
 
 if [ "$batch_size" -gt 0 ] 2>/dev/null; then
@@ -796,13 +823,33 @@ tmp_dir=$(mktemp -d)
 
 batch_count=0
 for component in $components; do
-  ( get_latest_for_component "$component" > "${tmp_dir}/${component}.json" ) &
+  (
+    if ! get_latest_for_component "$component" > "${tmp_dir}/${component}.json" 2> "${tmp_dir}/${component}.error"; then
+      touch "${tmp_dir}/${component}.failed"
+    fi
+  ) &
   batch_count=$((batch_count + 1))
   if [ "$batch_size" -gt 0 ] && [ $((batch_count % batch_size)) -eq 0 ]; then
     wait
   fi
 done
 wait
+
+failed_components=0
+for component in $components; do
+  if [ -f "${tmp_dir}/${component}.failed" ]; then
+    # Report one representative error instead of flooding the terminal.
+    if [ "$failed_components" -eq 0 ]; then
+      cat "${tmp_dir}/${component}.error" >&2
+    fi
+    failed_components=$((failed_components + 1))
+  fi
+done
+if [ "$failed_components" -gt 0 ]; then
+  echo "Error: failed to fetch $RESULTS_BACKEND results for $failed_components component(s); app status is incomplete." >&2
+  rm -rf "$tmp_dir"
+  exit 1
+fi
 
 components_json=$(find "$tmp_dir" -name '*.json' -not -empty -exec cat {} + | jq -s '[.[] | select(. != null)]')
 no_build_components=""
